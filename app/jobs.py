@@ -14,6 +14,32 @@ class JobStore:
                     status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed', 'uncertain'))
                 )
             """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS recipients (
+                    guild_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    PRIMARY KEY (guild_id, user_id)
+                )
+            """)
+
+    def recipient(self, guild_id: int, user_id: int) -> str | None:
+        with closing(sqlite3.connect(self.path)) as connection:
+            row = connection.execute(
+                "SELECT email FROM recipients WHERE guild_id = ? AND user_id = ?",
+                (str(guild_id), str(user_id)),
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_recipient(self, guild_id: int, user_id: int, email: str) -> None:
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                """
+                INSERT INTO recipients (guild_id, user_id, email) VALUES (?, ?, ?)
+                ON CONFLICT (guild_id, user_id) DO UPDATE SET email = excluded.email
+                """,
+                (str(guild_id), str(user_id), email),
+            )
 
     def status(self, message_id: int) -> str | None:
         with closing(sqlite3.connect(self.path)) as connection:

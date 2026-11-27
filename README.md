@@ -1,6 +1,6 @@
 # discord-photo-mailer
 
-Discord 비공개 채널에 올라온 사진을 원본 그대로 ZIP으로 묶고, 정해진 이메일 주소로 보내는 Python 봇입니다. Oracle Cloud Infrastructure(OCI) VM에서는 Docker Compose로 실행합니다.
+Discord 비공개 채널에 올라온 사진을 원본 그대로 ZIP으로 묶고, 사진을 올린 사용자가 등록한 주소로 보내는 Python 봇입니다. Oracle Cloud Infrastructure(OCI) VM에서는 Docker Compose로 실행합니다.
 
 > A Discord bot that bundles photo attachments into a ZIP and emails it to a configured address.
 
@@ -39,10 +39,16 @@ Discord 연동에는 `discord.py`를 사용합니다. ZIP, 메일, 발송 상태
 
 ## 설정과 발송 상태
 
-- **Discord** — 봇 토큰과 허용 서버·채널·사용자 ID를 설정합니다. 앱에서 `Message Content Intent`를 켜고, 봇에는 해당 채널에서 메시지를 받고 답장하는 데 필요한 권한을 부여합니다.
+- **Discord** — 봇 토큰과 허용 서버·채널·사용자 ID를 설정합니다. 앱에서 `Message Content Intent`를 켜고, 봇에는 해당 채널에서 메시지를 받고 답장하는 데 필요한 권한을 부여합니다. 사용자를 추가하려면 `DISCORD_ADDITIONAL_USER_IDS`에 Discord 사용자 ID를 쉼표로 구분해 입력합니다.
 - **SMTP** — 발신·수신 주소, 호스트, 포트를 설정합니다. 기본 포트는 `587/TCP`이며 STARTTLS가 필요합니다. 공급자가 인증을 요구하면 사용자 이름과 비밀번호를 함께 설정합니다.
 - **제한** — 기본값은 JPEG·PNG·GIF·WebP, 메시지당 최대 10장과 다운로드 합계 15 MiB, 인코딩된 최종 메일 20 MiB입니다. 확장자와 파일 시작 부분의 이미지 형식을 확인합니다. 메일 상한은 발신·수신 측 제한과 ZIP 허용 여부에 맞춰 설정합니다.
 - **중복 방지** — Discord 메시지 ID를 SQLite의 고유 키로 사용합니다. 이미 발송한 작업은 건너뜁니다. 실패가 확인된 발송을 다시 시도하려면 사진을 새 메시지로 올립니다. SMTP 응답을 받기 전에 연결이 끊겼거나 발송 상태를 기록하기 전에 봇이 중단되면, 같은 메시지의 자동 재발송을 보류합니다. 새 메시지를 올리기 전에 수신 여부를 확인합니다. 발송 성공 답장은 SMTP 서버가 메일을 수락했다는 뜻입니다.
+
+## Discord에서 수신 주소 등록
+
+지정 채널에서 `/이메일 등록`을 고르고 `주소`에 이메일을 입력합니다. 예를 들어 `/이메일 등록 주소:example@test.com`을 실행합니다. 완료 응답은 명령을 실행한 본인에게만 표시됩니다. 같은 명령을 다시 실행하면 이후 사진을 보낼 주소를 바꿀 수 있습니다. SQLite에는 서버와 Discord 사용자별로 주소를 저장합니다.
+
+`DISCORD_USER_ID`에 지정된 사용자는 주소를 등록하기 전까지 `MAIL_TO`로 받습니다. 추가 사용자는 각자 주소를 등록해야 사진을 보낼 수 있습니다. 모든 메일은 `MAIL_FROM`에 지정한 발신 계정으로 보냅니다.
 
 ## 로컬 실행
 
