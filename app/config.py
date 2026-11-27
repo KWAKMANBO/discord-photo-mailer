@@ -111,7 +111,7 @@ def load_settings() -> Settings:
         image_formats=formats,
         max_attachments=positive_int("MAX_ATTACHMENTS", 10),
         max_download_bytes=positive_int("MAX_DOWNLOAD_BYTES", 15 * 1024 * 1024),
-        max_mail_bytes=positive_int("MAX_MAIL_BYTES", 20 * 1024 * 1024),
+        max_mail_bytes=positive_int("MAX_MAIL_BYTES", 25 * 1024 * 1024),
         database_path=database_path,
         additional_user_ids=additional_user_ids,
     )
