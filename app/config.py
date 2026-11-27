@@ -1,0 +1,98 @@
+from dataclasses import dataclass, field
+from email.errors import HeaderParseError
+from email.headerregistry import Address
+import os
+from pathlib import Path
+
+
+IMAGE_FORMATS = frozenset({"jpeg", "png", "gif", "webp"})
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def required(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise ConfigError(f"{name} is required")
+    return value
+
+
+def positive_int(name: str, default: int | None = None) -> int:
+    value = required(name) if default is None else os.environ.get(name, str(default))
+    try:
+        number = int(value)
+    except ValueError:
+        raise ConfigError(f"{name} must be a positive integer") from None
+    if number <= 0:
+        raise ConfigError(f"{name} must be a positive integer")
+    return number
+
+
+def address(name: str) -> str:
+    value = required(name)
+    try:
+        parsed = Address(addr_spec=value)
+        if not value.isascii() or parsed.addr_spec != value or not parsed.domain:
+            raise ValueError
+    except (ValueError, HeaderParseError):
+        raise ConfigError(f"{name} must be a single ASCII email address") from None
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    discord_token: str = field(repr=False)
+    guild_id: int
+    channel_id: int
+    user_id: int
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str = field(repr=False)
+    mail_from: str
+    mail_to: str
+    image_formats: frozenset[str]
+    max_attachments: int
+    max_download_bytes: int
+    max_mail_bytes: int
+    database_path: Path
+
+
+def load_settings() -> Settings:
+    formats = frozenset(
+        item.strip().lower()
+        for item in os.environ.get("ALLOWED_IMAGE_FORMATS", "jpeg,png,gif,webp").split(",")
+    )
+    if not formats <= IMAGE_FORMATS:
+        raise ConfigError("ALLOWED_IMAGE_FORMATS must list jpeg, png, gif or webp")
+
+    port = positive_int("SMTP_PORT", 587)
+    if port > 65535:
+        raise ConfigError("SMTP_PORT must be at most 65535")
+
+    username = os.environ.get("SMTP_USERNAME", "")
+    password = os.environ.get("SMTP_PASSWORD", "")
+    if bool(username) != bool(password):
+        raise ConfigError("SMTP_USERNAME and SMTP_PASSWORD must be set together")
+    state_directory = Path(os.environ.get("STATE_DIRECTORY", "state"))
+    database_path = Path(os.environ.get("JOBS_DB_PATH") or state_directory / "jobs.sqlite3")
+
+    return Settings(
+        discord_token=required("DISCORD_TOKEN"),
+        guild_id=positive_int("DISCORD_GUILD_ID"),
+        channel_id=positive_int("DISCORD_CHANNEL_ID"),
+        user_id=positive_int("DISCORD_USER_ID"),
+        smtp_host=required("SMTP_HOST"),
+        smtp_port=port,
+        smtp_username=username,
+        smtp_password=password,
+        mail_from=address("MAIL_FROM"),
+        mail_to=address("MAIL_TO"),
+        image_formats=formats,
+        max_attachments=positive_int("MAX_ATTACHMENTS", 10),
+        max_download_bytes=positive_int("MAX_DOWNLOAD_BYTES", 15 * 1024 * 1024),
+        max_mail_bytes=positive_int("MAX_MAIL_BYTES", 20 * 1024 * 1024),
+        database_path=database_path,
+    )
