@@ -1,6 +1,6 @@
 # discord-photo-mailer
 
-Discord 비공개 채널에 올라온 사진을 원본 그대로 ZIP으로 묶고, 정해진 이메일 주소로 보내는 Python 봇입니다. Oracle Cloud Infrastructure(OCI) VM 한 대에서 `systemd` 서비스로 실행합니다.
+Discord 비공개 채널에 올라온 사진을 원본 그대로 ZIP으로 묶고, 정해진 이메일 주소로 보내는 Python 봇입니다. Oracle Cloud Infrastructure(OCI) VM에서는 Docker Compose로 실행합니다.
 
 > A Discord bot that bundles photo attachments into a ZIP and emails it to a configured address.
 
@@ -25,7 +25,10 @@ discord-photo-mailer/
 │   ├── mailer.py       # 메일 생성, 크기 검사, SMTP 발송
 │   └── jobs.py         # SQLite 발송 상태와 중복 처리 관리
 ├── deploy/
-│   └── autosendimage.service  # systemd 유닛
+│   └── autosendimage.service  # 호스트에서 직접 실행할 때 쓰는 systemd 유닛
+├── Dockerfile          # 봇 컨테이너 이미지
+├── compose.yaml        # 봇 서비스와 SQLite 볼륨
+├── .dockerignore
 ├── .env.example        # 설정 이름과 예시 값
 ├── .gitignore
 ├── requirements.txt   # discord.py
@@ -61,17 +64,48 @@ set +a
 .venv/bin/python -m app.bot
 ```
 
-## VM 배포와 확인
+## Docker로 실행하기
 
-1. OCI VM의 `/opt/discord-photo-mailer`에 프로젝트를 두고, 로컬 실행과 같은 명령으로 그 경로에 가상 환경과 의존성을 설치합니다. 서비스 계정이 프로젝트와 가상 환경을 읽고 실행할 수 있어야 합니다. 봇은 VM에서 Discord로 접속하므로 공개 웹훅 주소는 필요 없습니다.
-2. `.env.example`을 바탕으로 root만 읽을 수 있는 `/etc/discord-photo-mailer.env`를 만들고 실제 값을 입력합니다. `JOBS_DB_PATH`를 비워 두면 서비스의 `StateDirectory`에 SQLite DB를 저장합니다.
-3. `deploy/autosendimage.service`를 `/etc/systemd/system/`에 설치한 뒤 아래 명령을 실행합니다.
-4. 사진을 올려 ZIP 수신, 원본 파일, Discord 결과 답장을 확인합니다.
+Docker Engine과 Compose 플러그인이 설치된 OCI VM에 프로젝트를 복사합니다. 저장소 루트에서 `.env`를 처음 만들 때 아래 명령을 실행하고 실제 값을 입력합니다. Docker를 사용할 때는 `JOBS_DB_PATH`를 주석 상태로 두면 됩니다.
 
 ```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now autosendimage.service
-sudo journalctl -u autosendimage.service -n 50
+cp -n .env.example .env
+chmod 600 .env
+```
+
+### 내 이메일로 시험 발송
+
+`.env`에 봇 토큰과 서버·채널·사용자 ID를 설정합니다. Discord Developer Portal에서 **Message Content Intent**를 켜고, 봇에 대상 채널을 보고 메시지를 보내고 메시지 기록을 읽을 권한을 부여합니다.
+
+**Gmail에서 보내는 경우** 아래 SMTP 값을 사용합니다. Google 계정의 2단계 인증을 켠 뒤 앱 비밀번호를 생성하고, 표시용 공백 없이 `SMTP_PASSWORD`에 입력합니다. `MAIL_TO`에는 같은 Gmail 주소나 본인이 받을 다른 이메일 주소를 넣을 수 있습니다. [Gmail SMTP 설정](https://developers.google.com/workspace/gmail/imap/imap-smtp) · [Google 앱 비밀번호](https://support.google.com/accounts/answer/185833)
+
+```dotenv
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=you@gmail.com
+SMTP_PASSWORD=replace-with-app-password
+MAIL_FROM=you@gmail.com
+MAIL_TO=you@gmail.com
+```
+
+다른 발신 공급자를 쓰면 해당 공급자의 STARTTLS 호스트·포트와 SMTP 인증 정보를 사용합니다. OCI는 2021년 6월 23일 이후에 생성된 테넌시의 인터넷 방향 TCP 25를 기본 차단합니다. VM의 네트워크에서 발신 SMTP 서버의 587번 포트로 나갈 수 있어야 합니다. 봇이 Discord에도 먼저 연결하므로 인바운드 포트를 공개할 필요는 없습니다. [OCI 아웃바운드 SMTP 제한](https://docs.oracle.com/en-us/iaas/releasenotes/changes/f7e95770-9844-43db-916c-6ccbaf2cfe24/index.htm)
+
+컨테이너를 시작하고 로그를 봅니다. 로컬에 Docker가 있다면 같은 명령으로 미리 검증할 수 있습니다. 같은 토큰으로 동시에 실행 중인 봇이 있다면 기존 인스턴스를 먼저 중지합니다.
+
+```sh
+docker compose config --quiet
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+지정한 Discord 계정으로 지정 채널에 작은 JPG나 PNG 한 장을 올립니다. 봇의 SMTP 수락 답장과 본인 편지함의 `Discord 사진` 메일을 확인하고, `photos.zip`을 열어 봅니다. 메일이 보이지 않으면 스팸함도 확인합니다.
+
+### 운영
+
+SQLite는 `bot-state` named volume에 저장되므로 컨테이너를 재생성해도 발송 기록을 유지합니다. `docker compose down -v`는 이 기록을 삭제합니다. `.env`를 바꿨다면 아래 명령으로 컨테이너를 재생성합니다.
+
+```sh
+docker compose up -d --force-recreate
 ```
 
 업무용 사진은 Discord 업로드, OCI VM 처리, 외부 SMTP 발송 경로에 대한 회사 허용 여부를 확인한 뒤 사용합니다.

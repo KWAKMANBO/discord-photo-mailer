@@ -1,6 +1,6 @@
 # AGENTS.md
 
-이 문서는 저장소 전체에 적용한다. [README.md](README.md)는 프로젝트의 처리 흐름과 배포 설계를 설명한다. README에 예정으로 표시된 파일과 명령은 실제로 있는지 확인한 뒤 사용한다.
+이 문서는 저장소 전체에 적용한다. [README.md](README.md)는 프로젝트의 처리 흐름과 배포 방법을 설명한다.
 
 ## 프로젝트 구조
 
@@ -9,7 +9,8 @@
 - `app/archive.py`는 사진 첨부 검증, 다운로드, ZIP 생성을 담당한다.
 - `app/mailer.py`는 메일 생성, 크기 검사, SMTP 발송을 담당한다.
 - `app/jobs.py`는 SQLite에 메시지별 발송 상태를 저장하고 중복 처리를 막는다.
-- `deploy/autosendimage.service`는 OCI VM에서 봇을 실행하는 `systemd` 유닛이다.
+- `Dockerfile`과 `compose.yaml`은 OCI VM에서 봇을 컨테이너로 실행하고 SQLite를 named volume에 저장한다.
+- `deploy/autosendimage.service`는 호스트에서 직접 실행할 때 사용할 수 있는 `systemd` 유닛이다.
 - Discord 연동에는 `discord.py`를 사용한다. ZIP, 메일, SQLite 처리는 Python 표준 라이브러리를 우선 사용한다. 블로킹 I/O는 Discord 이벤트 루프 밖에서 실행한다.
 
 ## 구현 규칙

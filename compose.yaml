@@ -1,0 +1,10 @@
+services:
+  bot:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - bot-state:/var/lib/discord-photo-mailer
+
+volumes:
+  bot-state:
