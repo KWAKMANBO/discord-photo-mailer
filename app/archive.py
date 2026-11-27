@@ -1,10 +1,16 @@
 from http.client import HTTPException
+import logging
 from pathlib import Path
 import re
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from zipfile import ZIP_STORED, ZipFile
 
 from .config import Settings
+
+
+log = logging.getLogger(__name__)
+DOWNLOAD_USER_AGENT = "DiscordPhotoMailer/1.0"
 
 
 class ArchiveError(ValueError):
@@ -67,8 +73,9 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
     with ZipFile(archive_path, "w", compression=ZIP_STORED) as archive:
         for index, (attachment, name, expected_format) in enumerate(files):
             local_path = directory / f"attachment-{index}"
+            request = Request(attachment.url, headers={"User-Agent": DOWNLOAD_USER_AGENT})
             try:
-                with urlopen(attachment.url, timeout=30) as download, local_path.open("wb") as file:
+                with urlopen(request, timeout=30) as download, local_path.open("wb") as file:
                     header = download.read(min(12, remaining + 1))
                     if len(header) > remaining:
                         raise ArchiveError("사진 용량이 너무 큽니다. 여러 메시지로 나눠 올려 주세요.")
@@ -81,7 +88,11 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
                         if downloaded > remaining:
                             raise ArchiveError("사진 용량이 너무 큽니다. 여러 메시지로 나눠 올려 주세요.")
                         file.write(chunk)
+            except HTTPError as error:
+                log.warning("Discord attachment download failed (HTTP %s)", error.code)
+                raise ArchiveError("Discord에서 사진을 내려받지 못했습니다. 사진을 다시 올려 주세요.") from error
             except (OSError, HTTPException) as error:
+                log.warning("Attachment download or temporary file write failed (%s)", type(error).__name__)
                 raise ArchiveError("사진을 저장하지 못했습니다. 잠시 후 사진을 다시 올려 주세요.") from error
             if downloaded != attachment.size:
                 raise ArchiveError("사진을 온전히 내려받지 못했습니다. 사진을 다시 올려 주세요.")
