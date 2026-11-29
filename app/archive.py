@@ -55,9 +55,9 @@ def archive_name(filename: str, used: set[str]) -> str:
 
 def create_archive(attachments, directory: Path, settings: Settings) -> Path:
     if len(attachments) > settings.max_attachments:
-        raise ArchiveError("사진이 너무 많습니다. 여러 메시지로 나눠 올려 주세요.")
+        raise ArchiveError("사진이 너무 많습니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
     if sum(item.size for item in attachments) > settings.max_download_bytes:
-        raise ArchiveError("사진 용량이 너무 큽니다. 여러 메시지로 나눠 올려 주세요.")
+        raise ArchiveError("사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
 
     used_names: set[str] = set()
     files = []
@@ -65,7 +65,7 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
         name = archive_name(attachment.filename, used_names)
         expected_format = FILE_FORMATS.get(Path(name).suffix.lower())
         if expected_format not in settings.image_formats:
-            raise ArchiveError("지원하는 형식의 사진만 올려 주세요.")
+            raise ArchiveError("지원하는 형식의 사진만 선택해 주세요.")
         files.append((attachment, name, expected_format))
 
     archive_path = directory / "photos.zip"
@@ -78,24 +78,24 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
                 with urlopen(request, timeout=30) as download, local_path.open("wb") as file:
                     header = download.read(min(12, remaining + 1))
                     if len(header) > remaining:
-                        raise ArchiveError("사진 용량이 너무 큽니다. 여러 메시지로 나눠 올려 주세요.")
+                        raise ArchiveError("사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
                     if image_format(header) != expected_format:
-                        raise ArchiveError("파일 형식과 확장자가 일치하는 사진을 올려 주세요.")
+                        raise ArchiveError("파일 형식과 확장자가 일치하는 사진을 선택해 주세요.")
                     downloaded = len(header)
                     file.write(header)
                     while chunk := download.read(min(64 * 1024, remaining - downloaded + 1)):
                         downloaded += len(chunk)
                         if downloaded > remaining:
-                            raise ArchiveError("사진 용량이 너무 큽니다. 여러 메시지로 나눠 올려 주세요.")
+                            raise ArchiveError("사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
                         file.write(chunk)
             except HTTPError as error:
                 log.warning("Discord attachment download failed (HTTP %s)", error.code)
-                raise ArchiveError("Discord에서 사진을 내려받지 못했습니다. 사진을 다시 올려 주세요.") from error
+                raise ArchiveError("Discord에서 사진을 내려받지 못했습니다. /전송을 다시 실행해 주세요.") from error
             except (OSError, HTTPException) as error:
                 log.warning("Attachment download or temporary file write failed (%s)", type(error).__name__)
-                raise ArchiveError("사진을 저장하지 못했습니다. 잠시 후 사진을 다시 올려 주세요.") from error
+                raise ArchiveError("사진을 저장하지 못했습니다. 잠시 후 /전송을 다시 실행해 주세요.") from error
             if downloaded != attachment.size:
-                raise ArchiveError("사진을 온전히 내려받지 못했습니다. 사진을 다시 올려 주세요.")
+                raise ArchiveError("사진을 온전히 내려받지 못했습니다. /전송을 다시 실행해 주세요.")
             remaining -= downloaded
             archive.write(local_path, name)
             local_path.unlink()
