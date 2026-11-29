@@ -15,7 +15,15 @@ from .mailer import DeliveryUncertain, MailFailed, MailTooLarge, build_mail, sen
 
 
 log = logging.getLogger(__name__)
-CHECK_DELIVERY = "메일 발송 여부를 확인해 주세요. 이 전송은 자동으로 재시도하지 않습니다."
+CHECK_DELIVERY = "메일 수락 여부가 불확실해 자동 재시도를 보류했습니다. 다시 보내기 전에 수신함을 확인해 주세요."
+SMTP_FAILURE_REPLIES = {
+    "connect": "메일 서버에 연결하지 못했습니다. 잠시 뒤 /전송을 다시 실행해 주세요.",
+    "tls": "메일 서버와 암호화 연결을 설정하지 못했습니다. 봇 관리자에게 알려 주세요.",
+    "auth": "메일 서버에서 발신 계정 인증에 실패했습니다. 봇 관리자에게 알려 주세요.",
+    "sender": "메일 서버에서 발신 주소를 확인하는 단계에 실패했습니다. 봇 관리자에게 알려 주세요.",
+    "recipient": "메일 서버에서 수신 주소를 확인하는 단계에 실패했습니다. 등록한 주소를 확인해 주세요.",
+    "data": "메일 서버가 첨부 메일을 거절했습니다. 봇 관리자에게 알려 주세요.",
+}
 
 
 def previous_result(status: str | None) -> str:
@@ -56,18 +64,18 @@ def process_photos(
             send_mail(payload, settings, recipient=recipient)
         except MailFailed as error:
             log.warning(
-                "SMTP rejected or failed for job %s after %.1fs (%s)",
-                job_id, monotonic() - started, type(error.__cause__).__name__,
+                "SMTP rejected or failed for job %s at %s after %.1fs (%s)",
+                job_id, error.stage, monotonic() - started, type(error.__cause__).__name__,
             )
             jobs.finish(job_id, "failed")
-            return "메일 발송에 실패했습니다. SMTP 설정을 확인한 뒤 /전송을 다시 실행해 주세요."
+            return SMTP_FAILURE_REPLIES[error.stage]
         except DeliveryUncertain as error:
             log.warning(
                 "SMTP acceptance uncertain for job %s after %.1fs (%s)",
                 job_id, monotonic() - started, type(error.__cause__).__name__,
             )
             jobs.finish(job_id, "uncertain")
-            return CHECK_DELIVERY
+            return "메일을 전송하는 중 연결이 끊겼습니다. " + CHECK_DELIVERY
 
         jobs.finish(job_id, "sent")
         log.info("SMTP accepted job %s after %.1fs", job_id, monotonic() - started)

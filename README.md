@@ -107,7 +107,7 @@ docker compose logs --timestamps -f bot
 
 ### 운영
 
-로그에는 작업 ID, 첨부 개수, ZIP 준비 시작, SMTP 전송 시작 시 메일 크기와 발송 결과가 표시됩니다. SMTP 단계에 걸린 시간도 확인할 수 있습니다.
+로그에는 작업 ID, 첨부 개수, ZIP 준비 시작, SMTP 전송 시작 시 메일 크기와 발송 결과가 표시됩니다. SMTP 단계에 걸린 시간도 확인할 수 있습니다. Discord에서는 사진 검사·다운로드, 용량 초과, SMTP 연결·인증, 주소 확인과 같이 실패한 단계가 전송한 사람에게 표시됩니다.
 
 SQLite는 `bot-state` named volume에 저장되므로 컨테이너를 재생성해도 수신 주소와 발송 기록을 유지합니다. `docker compose down -v`는 이 데이터를 삭제합니다. `.env`를 바꿨다면 아래 명령으로 컨테이너를 재생성합니다.
 

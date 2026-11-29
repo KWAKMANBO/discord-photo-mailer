@@ -14,7 +14,9 @@ class MailTooLarge(ValueError):
 
 
 class MailFailed(Exception):
-    pass
+    def __init__(self, stage: str):
+        super().__init__(stage)
+        self.stage = stage
 
 
 class DeliveryUncertain(Exception):
@@ -40,31 +42,37 @@ def build_mail(archive_path: Path, settings: Settings, *, recipient: str) -> byt
 
 def send_mail(payload: bytes, settings: Settings, *, recipient: str) -> None:
     client = None
+    stage = "connect"
     try:
         client = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30)
+        stage = "tls"
         client.ehlo_or_helo_if_needed()
         client.starttls(context=ssl.create_default_context())
         client.ehlo_or_helo_if_needed()
         if settings.smtp_username:
+            stage = "auth"
             client.login(settings.smtp_username, settings.smtp_password)
 
+        stage = "sender"
         code, response = client.mail(settings.mail_from)
         if code != 250:
             raise smtplib.SMTPSenderRefused(code, response, settings.mail_from)
+        stage = "recipient"
         code, response = client.rcpt(recipient)
         if code not in (250, 251):
             raise smtplib.SMTPResponseException(code, response)
 
+        stage = "data"
         try:
             code, response = client.data(payload)
-        except smtplib.SMTPDataError as error:
-            raise MailFailed from error
+        except smtplib.SMTPDataError:
+            raise
         except OSError as error:
             raise DeliveryUncertain from error
         if code != 250:
             raise smtplib.SMTPDataError(code, response)
     except OSError as error:
-        raise MailFailed from error
+        raise MailFailed(stage) from error
     finally:
         if client is not None:
             with suppress(OSError):
