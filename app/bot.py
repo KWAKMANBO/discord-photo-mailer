@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 import discord
 from discord import app_commands
@@ -36,31 +37,46 @@ def process_photos(
     try:
         status = jobs.status(job_id)
         if status is not None:
+            log.info("Skipping job %s with existing status %s", job_id, status)
             return previous_result(status)
 
+        log.info("Preparing photo ZIP for job %s", job_id)
         with TemporaryDirectory(prefix="discord-photo-mailer-") as temp:
             archive = create_archive(attachments, Path(temp), settings)
             payload = build_mail(archive, settings, recipient=recipient)
 
         if not jobs.claim(job_id):
-            return previous_result(jobs.status(job_id))
+            status = jobs.status(job_id)
+            log.info("Skipping job %s with existing status %s", job_id, status)
+            return previous_result(status)
 
+        log.info("Starting SMTP send for job %s (%d mail bytes)", job_id, len(payload))
+        started = monotonic()
         try:
             send_mail(payload, settings, recipient=recipient)
         except MailFailed as error:
-            log.warning("SMTP rejected or failed for job %s (%s)", job_id, type(error.__cause__).__name__)
+            log.warning(
+                "SMTP rejected or failed for job %s after %.1fs (%s)",
+                job_id, monotonic() - started, type(error.__cause__).__name__,
+            )
             jobs.finish(job_id, "failed")
             return "메일 발송에 실패했습니다. SMTP 설정을 확인한 뒤 /전송을 다시 실행해 주세요."
         except DeliveryUncertain as error:
-            log.warning("SMTP acceptance uncertain for job %s (%s)", job_id, type(error.__cause__).__name__)
+            log.warning(
+                "SMTP acceptance uncertain for job %s after %.1fs (%s)",
+                job_id, monotonic() - started, type(error.__cause__).__name__,
+            )
             jobs.finish(job_id, "uncertain")
             return CHECK_DELIVERY
 
         jobs.finish(job_id, "sent")
+        log.info("SMTP accepted job %s after %.1fs", job_id, monotonic() - started)
         return "SMTP 서버가 사진 ZIP을 첨부한 메일을 수락했습니다."
     except ArchiveError as error:
+        log.info("Photo validation or download failed for job %s", job_id)
         return str(error)
     except MailTooLarge:
+        log.info("Mail size limit exceeded for job %s (limit %d bytes)", job_id, settings.max_mail_bytes)
         return "첨부 메일이 용량 한도를 넘었습니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요."
     except OSError as error:
         log.warning("Attachment processing failed for job %s (%s)", job_id, type(error).__name__)
@@ -170,12 +186,14 @@ class PhotoMailer(discord.Client):
             await interaction.response.send_message("보낼 사진을 한 장 이상 선택해 주세요.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
+        log.info("Photo job %s submitted (%d attachments)", job_id, len(attachments))
         async with self.job_lock:
             try:
                 recipient = await asyncio.to_thread(
                     self.jobs.recipient, self.settings.guild_id, interaction.user.id
                 )
                 if recipient is None:
+                    log.info("Cannot send job %s without a registered recipient", job_id)
                     response = "사진을 보내려면 먼저 /이메일 등록 명령으로 받을 주소를 등록해 주세요."
                 else:
                     response = await asyncio.to_thread(
@@ -204,12 +222,13 @@ class PhotoUpload(discord.ui.Modal, title="사진 전송"):
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
         settings = load_settings()
         jobs = JobStore(settings.database_path)
     except (ConfigError, OSError, sqlite3.Error) as error:
         raise SystemExit(f"Startup failed: {error}") from None
-    PhotoMailer(settings, jobs).run(settings.discord_token)
+    PhotoMailer(settings, jobs).run(settings.discord_token, log_handler=None)
 
 
 if __name__ == "__main__":
