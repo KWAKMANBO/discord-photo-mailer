@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 
 
-IMAGE_FORMATS = frozenset({"jpeg", "png", "gif", "webp"})
+DEFAULT_IMAGE_FORMATS = "jpeg,png,gif,webp,heic"
+IMAGE_FORMATS = frozenset(DEFAULT_IMAGE_FORMATS.split(","))
 
 
 class ConfigError(ValueError):
@@ -81,10 +82,10 @@ class Settings:
 def load_settings() -> Settings:
     formats = frozenset(
         item.strip().lower()
-        for item in os.environ.get("ALLOWED_IMAGE_FORMATS", "jpeg,png,gif,webp").split(",")
+        for item in os.environ.get("ALLOWED_IMAGE_FORMATS", DEFAULT_IMAGE_FORMATS).split(",")
     )
     if not formats <= IMAGE_FORMATS:
-        raise ConfigError("ALLOWED_IMAGE_FORMATS must list jpeg, png, gif or webp")
+        raise ConfigError("ALLOWED_IMAGE_FORMATS must list jpeg, png, gif, webp or heic")
 
     port = positive_int("SMTP_PORT", 587)
     if port > 65535:

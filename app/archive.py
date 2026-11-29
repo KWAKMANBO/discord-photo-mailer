@@ -23,7 +23,23 @@ FILE_FORMATS = {
     ".png": "png",
     ".gif": "gif",
     ".webp": "webp",
+    ".heic": "heic",
 }
+HEIC_BRANDS = {b"heic", b"heix", b"heim", b"heis"}
+
+
+def has_heic_brand(header: bytes) -> bool:
+    if header[4:8] != b"ftyp":
+        return False
+    box_size = int.from_bytes(header[:4], "big")
+    brand_start = 8
+    if box_size == 1:
+        box_size = int.from_bytes(header[8:16], "big")
+        brand_start = 16
+    compatible_start = brand_start + 8  # Skip major_brand and minor_version.
+    if not compatible_start <= box_size <= len(header) or (box_size - compatible_start) % 4:
+        return False
+    return any(header[offset:offset + 4] in HEIC_BRANDS for offset in range(compatible_start, box_size, 4))
 
 
 def image_format(header: bytes) -> str | None:
@@ -35,6 +51,8 @@ def image_format(header: bytes) -> str | None:
         return "gif"
     if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
         return "webp"
+    if has_heic_brand(header):
+        return "heic"
     return None
 
 
@@ -76,7 +94,8 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
             request = Request(attachment.url, headers={"User-Agent": DOWNLOAD_USER_AGENT})
             try:
                 with urlopen(request, timeout=30) as download, local_path.open("wb") as file:
-                    header = download.read(min(12, remaining + 1))
+                    header_size = 4096 if expected_format == "heic" else 12
+                    header = download.read(min(header_size, remaining + 1))
                     if len(header) > remaining:
                         raise ArchiveError("사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
                     if image_format(header) != expected_format:
