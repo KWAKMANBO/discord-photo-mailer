@@ -3,6 +3,7 @@ from email.errors import HeaderParseError
 from email.headerregistry import Address
 import os
 from pathlib import Path
+import re
 
 
 IMAGE_FORMATS = frozenset({"jpeg", "png", "gif", "webp"})
@@ -30,7 +31,7 @@ def positive_int(name: str, default: int | None = None) -> int:
     return number
 
 
-def parse_address(value: str) -> str:
+def parse_address(value: str, *, require_dns_domain: bool = False) -> str:
     value = value.strip()
     if not value or len(value) > 254 or not value.isascii():
         raise ValueError("Invalid email address")
@@ -40,6 +41,13 @@ def parse_address(value: str) -> str:
         raise ValueError("Invalid email address") from None
     if parsed.addr_spec != value or not parsed.domain:
         raise ValueError("Invalid email address")
+    if require_dns_domain:
+        labels = parsed.domain.split(".")
+        if len(labels) < 2 or any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label, re.IGNORECASE)
+            for label in labels
+        ):
+            raise ValueError("Invalid email domain")
     return value
 
 
@@ -62,7 +70,6 @@ class Settings:
     smtp_username: str
     smtp_password: str = field(repr=False)
     mail_from: str
-    mail_to: str
     image_formats: frozenset[str]
     max_attachments: int
     max_download_bytes: int
@@ -107,7 +114,6 @@ def load_settings() -> Settings:
         smtp_username=username,
         smtp_password=password,
         mail_from=address("MAIL_FROM"),
-        mail_to=address("MAIL_TO"),
         image_formats=formats,
         max_attachments=positive_int("MAX_ATTACHMENTS", 10),
         max_download_bytes=positive_int("MAX_DOWNLOAD_BYTES", 15 * 1024 * 1024),

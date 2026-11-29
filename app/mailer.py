@@ -21,10 +21,10 @@ class DeliveryUncertain(Exception):
     pass
 
 
-def build_mail(archive_path: Path, settings: Settings) -> bytes:
+def build_mail(archive_path: Path, settings: Settings, *, recipient: str) -> bytes:
     message = EmailMessage(policy=SMTP)
     message["From"] = settings.mail_from
-    message["To"] = settings.mail_to
+    message["To"] = recipient
     message["Subject"] = "Discord 사진"
     message["Date"] = formatdate(usegmt=True)
     message["Message-ID"] = make_msgid()
@@ -38,7 +38,7 @@ def build_mail(archive_path: Path, settings: Settings) -> bytes:
     return payload
 
 
-def send_mail(payload: bytes, settings: Settings) -> None:
+def send_mail(payload: bytes, settings: Settings, *, recipient: str) -> None:
     client = None
     try:
         client = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30)
@@ -51,7 +51,7 @@ def send_mail(payload: bytes, settings: Settings) -> None:
         code, response = client.mail(settings.mail_from)
         if code != 250:
             raise smtplib.SMTPSenderRefused(code, response, settings.mail_from)
-        code, response = client.rcpt(settings.mail_to)
+        code, response = client.rcpt(recipient)
         if code not in (250, 251):
             raise smtplib.SMTPResponseException(code, response)
 
