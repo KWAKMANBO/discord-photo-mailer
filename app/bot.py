@@ -81,7 +81,7 @@ def process_photos(
         log.info("SMTP accepted job %s after %.1fs", job_id, monotonic() - started)
         return "SMTP 서버가 사진 ZIP을 첨부한 메일을 수락했습니다."
     except ArchiveError as error:
-        log.info("Photo validation or download failed for job %s", job_id)
+        log.warning("Photo preparation failed for job %s: %s", job_id, error.reason)
         return str(error)
     except MailTooLarge:
         log.info("Mail size limit exceeded for job %s (limit %d bytes)", job_id, settings.max_mail_bytes)
@@ -106,6 +106,7 @@ class PhotoMailer(discord.Client):
             self.register_email
         )
         email_group.command(name="변경", description="이미 등록한 수신 이메일 주소를 바꿉니다.")(self.change_email)
+        email_group.command(name="확인", description="내가 등록한 수신 이메일 주소를 확인합니다.")(self.check_email)
         self.tree.add_command(email_group, guild=self.command_guild)
         self.tree.command(
             name="전송", description="이번에 선택한 사진을 이메일로 보냅니다.", guild=self.command_guild
@@ -138,6 +139,27 @@ class PhotoMailer(discord.Client):
     @app_commands.describe(email="사진 ZIP을 받을 새 이메일 주소")
     async def change_email(self, interaction: discord.Interaction, email: str) -> None:
         await self.save_email(interaction, email, change=True)
+
+    async def check_email(self, interaction: discord.Interaction) -> None:
+        if not self.is_allowed(interaction):
+            await interaction.response.send_message(
+                "이 채널 또는 계정에서는 이메일 주소를 확인할 수 없습니다.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            recipient = await asyncio.to_thread(self.jobs.recipient, self.settings.guild_id, interaction.user.id)
+        except sqlite3.Error as error:
+            log.error("Could not read recipient (%s)", type(error).__name__)
+            response = "이메일 주소를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."
+        else:
+            response = (
+                f"등록된 수신 이메일은 {discord.utils.escape_markdown(recipient)}입니다."
+                if recipient is not None
+                else "등록된 이메일 주소가 없습니다. 먼저 /이메일 등록을 실행해 주세요."
+            )
+        await interaction.edit_original_response(content=response)
 
     async def save_email(self, interaction: discord.Interaction, email: str, *, change: bool) -> None:
         if not self.is_allowed(interaction):
