@@ -65,7 +65,6 @@ class Settings:
     discord_token: str = field(repr=False)
     guild_id: int
     channel_id: int
-    user_id: int
     smtp_host: str
     smtp_port: int
     smtp_username: str
@@ -76,7 +75,6 @@ class Settings:
     max_download_bytes: int
     max_mail_bytes: int
     database_path: Path
-    additional_user_ids: frozenset[int] = field(default_factory=frozenset)
 
 
 def load_settings() -> Settings:
@@ -97,19 +95,11 @@ def load_settings() -> Settings:
         raise ConfigError("SMTP_USERNAME and SMTP_PASSWORD must be set together")
     state_directory = Path(os.environ.get("STATE_DIRECTORY", "state"))
     database_path = Path(os.environ.get("JOBS_DB_PATH") or state_directory / "jobs.sqlite3")
-    extra_users = os.environ.get("DISCORD_ADDITIONAL_USER_IDS", "").strip()
-    try:
-        additional_user_ids = frozenset(int(item) for item in extra_users.split(",")) if extra_users else frozenset()
-        if any(user_id <= 0 for user_id in additional_user_ids):
-            raise ValueError
-    except ValueError:
-        raise ConfigError("DISCORD_ADDITIONAL_USER_IDS must contain comma-separated positive IDs") from None
 
     return Settings(
         discord_token=required("DISCORD_TOKEN"),
         guild_id=positive_int("DISCORD_GUILD_ID"),
         channel_id=positive_int("DISCORD_CHANNEL_ID"),
-        user_id=positive_int("DISCORD_USER_ID"),
         smtp_host=required("SMTP_HOST"),
         smtp_port=port,
         smtp_username=username,
@@ -120,5 +110,4 @@ def load_settings() -> Settings:
         max_download_bytes=positive_int("MAX_DOWNLOAD_BYTES", 15 * 1024 * 1024),
         max_mail_bytes=positive_int("MAX_MAIL_BYTES", 25 * 1024 * 1024),
         database_path=database_path,
-        additional_user_ids=additional_user_ids,
     )

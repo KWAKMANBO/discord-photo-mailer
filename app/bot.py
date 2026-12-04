@@ -99,7 +99,6 @@ class PhotoMailer(discord.Client):
         self.settings = settings
         self.jobs = jobs
         self.job_lock = asyncio.Lock()
-        self.allowed_user_ids = settings.additional_user_ids | {settings.user_id}
         self.command_guild = discord.Object(id=settings.guild_id)
         self.tree = app_commands.CommandTree(self)
         email_group = app_commands.Group(name="이메일", description="사진을 받을 이메일 주소를 관리합니다.")
@@ -120,13 +119,15 @@ class PhotoMailer(discord.Client):
         else:
             log.info("Discord commands synced")
 
-    def is_allowed(self, guild_id: int | None, channel_id: int | None, user: discord.User | discord.Member) -> bool:
-        return (
-            guild_id == self.settings.guild_id
-            and channel_id == self.settings.channel_id
-            and not user.bot
-            and user.id in self.allowed_user_ids
-        )
+    def is_allowed(self, interaction: discord.Interaction) -> bool:
+        if (
+            interaction.guild_id != self.settings.guild_id
+            or interaction.channel_id != self.settings.channel_id
+            or interaction.user.bot
+        ):
+            return False
+        permissions = interaction.permissions
+        return permissions.view_channel and permissions.use_application_commands
 
     @app_commands.rename(email="주소")
     @app_commands.describe(email="사진 ZIP을 받을 이메일 주소")
@@ -139,7 +140,7 @@ class PhotoMailer(discord.Client):
         await self.save_email(interaction, email, change=True)
 
     async def save_email(self, interaction: discord.Interaction, email: str, *, change: bool) -> None:
-        if not self.is_allowed(interaction.guild_id, interaction.channel_id, interaction.user):
+        if not self.is_allowed(interaction):
             await interaction.response.send_message(
                 "이 채널 또는 계정에서는 이메일 주소를 설정할 수 없습니다.", ephemeral=True
             )
@@ -179,7 +180,7 @@ class PhotoMailer(discord.Client):
         await interaction.edit_original_response(content=response)
 
     async def open_upload(self, interaction: discord.Interaction) -> None:
-        if not self.is_allowed(interaction.guild_id, interaction.channel_id, interaction.user):
+        if not self.is_allowed(interaction):
             await interaction.response.send_message("이 채널 또는 계정에서는 전송할 수 없습니다.", ephemeral=True)
             return
         await interaction.response.send_modal(PhotoUpload(self, interaction.id, interaction.user.id))
@@ -187,7 +188,7 @@ class PhotoMailer(discord.Client):
     async def send_attachments(
         self, interaction: discord.Interaction, job_id: int, attachments: list[discord.Attachment]
     ) -> None:
-        if not self.is_allowed(interaction.guild_id, interaction.channel_id, interaction.user):
+        if not self.is_allowed(interaction):
             await interaction.response.send_message("이 채널 또는 계정에서는 전송할 수 없습니다.", ephemeral=True)
             return
         if not attachments:
