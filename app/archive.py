@@ -1,5 +1,4 @@
 from http.client import HTTPException
-import logging
 from pathlib import Path
 import re
 from urllib.error import HTTPError
@@ -9,12 +8,15 @@ from zipfile import ZIP_STORED, ZipFile
 from .config import Settings
 
 
-log = logging.getLogger(__name__)
 DOWNLOAD_USER_AGENT = "DiscordPhotoMailer/1.0"
+DOWNLOAD_LIMIT_REPLY = "사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요."
+STORAGE_ERROR_REPLY = "사진을 저장하지 못했습니다. 잠시 후 /전송을 다시 실행해 주세요."
 
 
 class ArchiveError(ValueError):
-    pass
+    def __init__(self, message: str, *, reason: str):
+        super().__init__(message)
+        self.reason = reason
 
 
 FILE_FORMATS = {
@@ -73,17 +75,27 @@ def archive_name(filename: str, used: set[str]) -> str:
 
 def create_archive(attachments, directory: Path, settings: Settings) -> Path:
     if len(attachments) > settings.max_attachments:
-        raise ArchiveError("사진이 너무 많습니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
-    if sum(item.size for item in attachments) > settings.max_download_bytes:
-        raise ArchiveError("사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
+        raise ArchiveError(
+            "사진이 너무 많습니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.",
+            reason=f"attachment count limit exceeded (count {len(attachments)}, limit {settings.max_attachments})",
+        )
+    declared_size = sum(item.size for item in attachments)
+    if declared_size > settings.max_download_bytes:
+        raise ArchiveError(
+            DOWNLOAD_LIMIT_REPLY,
+            reason=f"attachment size limit exceeded (declared {declared_size} bytes, limit {settings.max_download_bytes})",
+        )
 
     used_names: set[str] = set()
     files = []
-    for attachment in attachments:
+    for number, attachment in enumerate(attachments, start=1):
         name = archive_name(attachment.filename, used_names)
         expected_format = FILE_FORMATS.get(Path(name).suffix.lower())
         if expected_format not in settings.image_formats:
-            raise ArchiveError("지원하는 형식의 사진만 선택해 주세요.")
+            raise ArchiveError(
+                "지원하는 형식의 사진만 선택해 주세요.",
+                reason=f"unsupported attachment format (attachment {number}, format {expected_format or 'unknown'})",
+            )
         files.append((attachment, name, expected_format))
 
     archive_path = directory / "photos.zip"
@@ -92,30 +104,64 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
         for index, (attachment, name, expected_format) in enumerate(files):
             local_path = directory / f"attachment-{index}"
             request = Request(attachment.url, headers={"User-Agent": DOWNLOAD_USER_AGENT})
-            try:
-                with urlopen(request, timeout=30) as download, local_path.open("wb") as file:
-                    header_size = 4096 if expected_format == "heic" else 12
-                    header = download.read(min(header_size, remaining + 1))
-                    if len(header) > remaining:
-                        raise ArchiveError("사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
-                    if image_format(header) != expected_format:
-                        raise ArchiveError("파일 형식과 확장자가 일치하는 사진을 선택해 주세요.")
-                    downloaded = len(header)
-                    file.write(header)
-                    while chunk := download.read(min(64 * 1024, remaining - downloaded + 1)):
-                        downloaded += len(chunk)
-                        if downloaded > remaining:
-                            raise ArchiveError("사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.")
-                        file.write(chunk)
-            except HTTPError as error:
-                log.warning("Discord attachment download failed (HTTP %s)", error.code)
-                raise ArchiveError("Discord에서 사진을 내려받지 못했습니다. /전송을 다시 실행해 주세요.") from error
-            except (OSError, HTTPException) as error:
-                log.warning("Attachment download or temporary file write failed (%s)", type(error).__name__)
-                raise ArchiveError("사진을 저장하지 못했습니다. 잠시 후 /전송을 다시 실행해 주세요.") from error
+            attachment_number = index + 1
+            size_limit_reason = (
+                f"download size limit exceeded (attachment {attachment_number}, "
+                f"total limit {settings.max_download_bytes} bytes)"
+            )
+            with local_path.open("wb") as file:
+                # Disk writes raise ArchiveError so they stay distinct from network I/O failures.
+                try:
+                    with urlopen(request, timeout=30) as download:
+                        header_size = 4096 if expected_format == "heic" else 12
+                        header = download.read(min(header_size, remaining + 1))
+                        if len(header) > remaining:
+                            raise ArchiveError(DOWNLOAD_LIMIT_REPLY, reason=size_limit_reason)
+                        detected_format = image_format(header)
+                        if detected_format != expected_format:
+                            raise ArchiveError(
+                                "파일 형식과 확장자가 일치하는 사진을 선택해 주세요.",
+                                reason=(
+                                    f"attachment format mismatch (attachment {attachment_number}, "
+                                    f"expected {expected_format}, detected {detected_format or 'unknown'})"
+                                ),
+                            )
+                        downloaded = len(header)
+                        _write_chunk(file, header, attachment_number)
+                        while chunk := download.read(min(64 * 1024, remaining - downloaded + 1)):
+                            downloaded += len(chunk)
+                            if downloaded > remaining:
+                                raise ArchiveError(DOWNLOAD_LIMIT_REPLY, reason=size_limit_reason)
+                            _write_chunk(file, chunk, attachment_number)
+                except HTTPError as error:
+                    raise ArchiveError(
+                        "Discord에서 사진을 내려받지 못했습니다. /전송을 다시 실행해 주세요.",
+                        reason=f"Discord attachment download failed (attachment {attachment_number}, HTTP {error.code})",
+                    ) from error
+                except (OSError, HTTPException) as error:
+                    raise ArchiveError(
+                        STORAGE_ERROR_REPLY,
+                        reason=f"Discord attachment download failed (attachment {attachment_number}, {type(error).__name__})",
+                    ) from error
             if downloaded != attachment.size:
-                raise ArchiveError("사진을 온전히 내려받지 못했습니다. /전송을 다시 실행해 주세요.")
+                raise ArchiveError(
+                    "사진을 온전히 내려받지 못했습니다. /전송을 다시 실행해 주세요.",
+                    reason=(
+                        f"incomplete attachment download (attachment {attachment_number}, "
+                        f"received {downloaded} of {attachment.size} bytes)"
+                    ),
+                )
             remaining -= downloaded
             archive.write(local_path, name)
             local_path.unlink()
     return archive_path
+
+
+def _write_chunk(file, chunk: bytes, attachment_number: int) -> None:
+    try:
+        file.write(chunk)
+    except OSError as error:
+        raise ArchiveError(
+            STORAGE_ERROR_REPLY,
+            reason=f"temporary attachment write failed (attachment {attachment_number}, {type(error).__name__})",
+        ) from error
