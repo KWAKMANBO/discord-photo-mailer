@@ -1,4 +1,6 @@
+from http import HTTPStatus
 from http.client import HTTPException
+import logging
 from pathlib import Path
 import re
 from urllib.error import HTTPError
@@ -8,8 +10,10 @@ from zipfile import ZIP_STORED, ZipFile
 from .config import Settings
 
 
+log = logging.getLogger(__name__)
 DOWNLOAD_USER_AGENT = "DiscordPhotoMailer/1.0"
 DOWNLOAD_LIMIT_REPLY = "사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요."
+INCOMPLETE_DOWNLOAD_REPLY = "사진을 온전히 내려받지 못했습니다. /전송을 다시 실행해 주세요."
 STORAGE_ERROR_REPLY = "사진을 저장하지 못했습니다. 잠시 후 /전송을 다시 실행해 주세요."
 
 
@@ -79,13 +83,6 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
             "사진이 너무 많습니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.",
             reason=f"attachment count limit exceeded (count {len(attachments)}, limit {settings.max_attachments})",
         )
-    declared_size = sum(item.size for item in attachments)
-    if declared_size > settings.max_download_bytes:
-        raise ArchiveError(
-            DOWNLOAD_LIMIT_REPLY,
-            reason=f"attachment size limit exceeded (declared {declared_size} bytes, limit {settings.max_download_bytes})",
-        )
-
     used_names: set[str] = set()
     files = []
     for number, attachment in enumerate(attachments, start=1):
@@ -103,7 +100,9 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
     with ZipFile(archive_path, "w", compression=ZIP_STORED) as archive:
         for index, (attachment, name, expected_format) in enumerate(files):
             local_path = directory / f"attachment-{index}"
-            request = Request(attachment.url, headers={"User-Agent": DOWNLOAD_USER_AGENT})
+            request = Request(
+                attachment.url, headers={"User-Agent": DOWNLOAD_USER_AGENT, "Accept-Encoding": "identity"}
+            )
             attachment_number = index + 1
             size_limit_reason = (
                 f"download size limit exceeded (attachment {attachment_number}, "
@@ -113,10 +112,29 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
                 # Disk writes raise ArchiveError so they stay distinct from network I/O failures.
                 try:
                     with urlopen(request, timeout=30) as download:
+                        if download.status != HTTPStatus.OK or download.getheader("Content-Range") is not None:
+                            raise ArchiveError(
+                                INCOMPLETE_DOWNLOAD_REPLY,
+                                reason=f"unexpected attachment response (attachment {attachment_number}, HTTP {download.status})",
+                            )
+                        # HTTPResponse.length counts down as bytes are read. Chunked responses
+                        # verify the terminating chunk while reading instead.
+                        response_size = download.length
+                        chunked = download.chunked
+                        if response_size is None and not chunked:
+                            raise ArchiveError(
+                                INCOMPLETE_DOWNLOAD_REPLY,
+                                reason=f"attachment response has no verifiable body length (attachment {attachment_number})",
+                            )
+                        if response_size is not None and response_size > remaining:
+                            raise ArchiveError(DOWNLOAD_LIMIT_REPLY, reason=size_limit_reason)
                         header_size = 4096 if expected_format == "heic" else 12
-                        header = download.read(min(header_size, remaining + 1))
+                        read_size = min(header_size, remaining + 1)
+                        header = download.read(read_size)
                         if len(header) > remaining:
                             raise ArchiveError(DOWNLOAD_LIMIT_REPLY, reason=size_limit_reason)
+                        if response_size is not None and len(header) < min(read_size, response_size):
+                            raise _incomplete_download(attachment_number, len(header), response_size)
                         detected_format = image_format(header)
                         if detected_format != expected_format:
                             raise ArchiveError(
@@ -143,18 +161,27 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
                         STORAGE_ERROR_REPLY,
                         reason=f"Discord attachment download failed (attachment {attachment_number}, {type(error).__name__})",
                     ) from error
+            if response_size is not None and downloaded != response_size:
+                raise _incomplete_download(attachment_number, downloaded, response_size)
             if downloaded != attachment.size:
-                raise ArchiveError(
-                    "사진을 온전히 내려받지 못했습니다. /전송을 다시 실행해 주세요.",
-                    reason=(
-                        f"incomplete attachment download (attachment {attachment_number}, "
-                        f"received {downloaded} of {attachment.size} bytes)"
-                    ),
+                log.info(
+                    "Attachment %d size differs from Discord metadata (reported %d bytes, downloaded %d bytes, response %s)",
+                    attachment_number,
+                    attachment.size,
+                    downloaded,
+                    "chunked" if chunked else f"Content-Length {response_size}",
                 )
             remaining -= downloaded
             archive.write(local_path, name)
             local_path.unlink()
     return archive_path
+
+
+def _incomplete_download(attachment_number: int, downloaded: int, expected_size: int) -> ArchiveError:
+    return ArchiveError(
+        INCOMPLETE_DOWNLOAD_REPLY,
+        reason=f"incomplete attachment download (attachment {attachment_number}, received {downloaded} of {expected_size} bytes)",
+    )
 
 
 def _write_chunk(file, chunk: bytes, attachment_number: int) -> None:
