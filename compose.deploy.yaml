@@ -1,0 +1,4 @@
+services:
+  bot:
+    build: !reset null
+    image: ${BOT_IMAGE:?Set BOT_IMAGE to the Docker Hub image and tag}

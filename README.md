@@ -54,3 +54,19 @@ docker compose up -d --force-recreate
 ```
 
 다운로드 문제를 확인할 때는 컨테이너 로그를 보세요. 봇은 Discord가 알려준 첨부 크기와 실제 다운로드한 크기가 다르면 로그에 남깁니다. 다운로드가 끝났는지는 HTTP 응답의 `Content-Length`나 마지막 청크로 확인합니다.
+
+## Docker Hub 이미지로 OCI에 배포하기
+
+1. Docker Hub에 `discord-photo-mailer` 저장소를 만들고, 이미지를 올릴 계정의 **Read & Write** 액세스 토큰을 발급합니다.
+2. GitHub 저장소의 **Settings → Secrets and variables → Actions**에서 `DOCKERHUB_USERNAME`을 저장소 변수로, `DOCKERHUB_TOKEN`을 저장소 시크릿으로 등록합니다.
+3. `main`에 푸시하면 GitHub Actions가 Compose 설정과 이미지에서 봇 모듈을 불러올 수 있는지 확인한 뒤, 검증한 이미지를 전체 커밋 SHA를 태그로 붙여 발행합니다. PR에서는 검증만 실행됩니다.
+
+OCI VM의 기존 프로젝트 디렉터리에 `compose.yaml`과 `compose.deploy.yaml`을 두고, `.env`의 `BOT_IMAGE`를 실제 Docker Hub 계정명과 발행된 태그로 설정합니다. 비공개 이미지라면 먼저 `sudo docker login --username DOCKER_ID`를 실행하고 읽기 권한 토큰으로 로그인합니다.
+
+```sh
+sudo docker compose -f compose.yaml -f compose.deploy.yaml pull bot
+sudo docker compose -f compose.yaml -f compose.deploy.yaml up -d bot
+sudo docker compose -f compose.yaml -f compose.deploy.yaml logs --tail=50 bot
+```
+
+이전에 이 VM에서 Compose로 실행했다면 같은 디렉터리와 Compose 프로젝트 이름을 사용해야 기존 `bot-state` 볼륨을 다시 연결합니다. 이전 버전으로 돌아가려면 `BOT_IMAGE`에 이전 커밋 SHA 태그를 지정하고 같은 명령을 실행합니다.

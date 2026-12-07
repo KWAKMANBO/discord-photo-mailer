@@ -1,0 +1,46 @@
+name: CI and Docker Hub
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Validate Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          BOT_IMAGE=docker.io/example/discord-photo-mailer:ci \
+            docker compose -f compose.yaml -f compose.deploy.yaml config --quiet
+
+      - name: Build bot image
+        run: docker build --tag discord-photo-mailer:ci .
+
+      - name: Check bot imports in the image
+        run: docker run --rm --network none discord-photo-mailer:ci python -c 'import app.bot'
+
+      - name: Publish verified image to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          : "${DOCKERHUB_USERNAME:?Set the DOCKERHUB_USERNAME repository variable}"
+          : "${DOCKERHUB_TOKEN:?Set the DOCKERHUB_TOKEN repository secret}"
+          image="docker.io/${DOCKERHUB_USERNAME}/discord-photo-mailer:${GITHUB_SHA}"
+          printf '%s\n' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker tag discord-photo-mailer:ci "$image"
+          docker push "$image"
