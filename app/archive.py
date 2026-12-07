@@ -12,9 +12,9 @@ from .config import Settings
 
 log = logging.getLogger(__name__)
 DOWNLOAD_USER_AGENT = "DiscordPhotoMailer/1.0"
-DOWNLOAD_LIMIT_REPLY = "사진 용량이 너무 큽니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요."
-INCOMPLETE_DOWNLOAD_REPLY = "사진을 온전히 내려받지 못했습니다. /전송을 다시 실행해 주세요."
-STORAGE_ERROR_REPLY = "사진을 저장하지 못했습니다. 잠시 후 /전송을 다시 실행해 주세요."
+DOWNLOAD_LIMIT_REPLY = "사진 용량이 너무 큽니다. 사진을 나눠 보내 주세요."
+INCOMPLETE_DOWNLOAD_REPLY = "사진을 온전히 내려받지 못했습니다. 사진을 다시 보내 주세요."
+STORAGE_ERROR_REPLY = "사진을 저장하지 못했습니다. 잠시 후 다시 보내 주세요."
 
 
 class ArchiveError(ValueError):
@@ -80,7 +80,7 @@ def archive_name(filename: str, used: set[str]) -> str:
 def create_archive(attachments, directory: Path, settings: Settings) -> Path:
     if len(attachments) > settings.max_attachments:
         raise ArchiveError(
-            "사진이 너무 많습니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요.",
+            "사진이 너무 많습니다. 사진을 나눠 보내 주세요.",
             reason=f"attachment count limit exceeded (count {len(attachments)}, limit {settings.max_attachments})",
         )
     used_names: set[str] = set()
@@ -153,7 +153,7 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
                             _write_chunk(file, chunk, attachment_number)
                 except HTTPError as error:
                     raise ArchiveError(
-                        "Discord에서 사진을 내려받지 못했습니다. /전송을 다시 실행해 주세요.",
+                        "Discord에서 사진을 내려받지 못했습니다. 사진을 다시 보내 주세요.",
                         reason=f"Discord attachment download failed (attachment {attachment_number}, HTTP {error.code})",
                     ) from error
                 except (OSError, HTTPException) as error:

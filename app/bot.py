@@ -17,7 +17,7 @@ from .mailer import DeliveryUncertain, MailFailed, MailTooLarge, build_mail, sen
 log = logging.getLogger(__name__)
 CHECK_DELIVERY = "메일 수락 여부가 불확실해 자동 재시도를 보류했습니다. 다시 보내기 전에 수신함을 확인해 주세요."
 SMTP_FAILURE_REPLIES = {
-    "connect": "메일 서버에 연결하지 못했습니다. 잠시 뒤 /전송을 다시 실행해 주세요.",
+    "connect": "메일 서버에 연결하지 못했습니다. 잠시 뒤 다시 보내 주세요.",
     "tls": "메일 서버와 암호화 연결을 설정하지 못했습니다. 봇 관리자에게 알려 주세요.",
     "auth": "메일 서버에서 발신 계정 인증에 실패했습니다. 봇 관리자에게 알려 주세요.",
     "sender": "메일 서버에서 발신 주소를 확인하는 단계에 실패했습니다. 봇 관리자에게 알려 주세요.",
@@ -30,7 +30,7 @@ def previous_result(status: str | None) -> str:
     if status == "sent":
         return "이 전송에서 메일은 이미 발송됐습니다."
     if status == "failed":
-        return "이 전송에서 메일 발송이 실패했습니다. 다시 시도하려면 /전송을 새로 실행해 주세요."
+        return "이 전송에서 메일 발송이 실패했습니다. 사진을 다시 보내 주세요."
     return CHECK_DELIVERY
 
 
@@ -85,7 +85,7 @@ def process_photos(
         return str(error)
     except MailTooLarge:
         log.info("Mail size limit exceeded for job %s (limit %d bytes)", job_id, settings.max_mail_bytes)
-        return "첨부 메일이 용량 한도를 넘었습니다. 사진을 나눠 선택해 /전송을 다시 실행해 주세요."
+        return "첨부 메일이 용량 한도를 넘었습니다. 사진을 나눠 보내 주세요."
     except OSError as error:
         log.warning("Attachment processing failed for job %s (%s)", job_id, type(error).__name__)
         return "사진 ZIP을 준비하지 못했습니다. 잠시 후 다시 시도해 주세요."
@@ -95,6 +95,8 @@ class PhotoMailer(discord.Client):
     def __init__(self, settings: Settings, jobs: JobStore):
         intents = discord.Intents.none()
         intents.guilds = True
+        intents.guild_messages = True
+        intents.message_content = True
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.settings = settings
         self.jobs = jobs
@@ -207,6 +209,29 @@ class PhotoMailer(discord.Client):
             return
         await interaction.response.send_modal(PhotoUpload(self, interaction.id, interaction.user.id))
 
+    async def on_message(self, message: discord.Message) -> None:
+        if (
+            message.guild is None
+            or message.guild.id != self.settings.guild_id
+            or message.channel.id != self.settings.channel_id
+            or message.author.bot
+            or message.webhook_id is not None
+            or message.content.strip() != "!전송"
+        ):
+            return
+
+        if not isinstance(message.author, discord.Member) or isinstance(message.channel, discord.PartialMessageable):
+            return
+        permissions = message.channel.permissions_for(message.author)
+        if not (permissions.view_channel and permissions.use_application_commands):
+            return
+
+        if message.attachments:
+            response = await self.send_job(message.id, message.author.id, message.attachments)
+        else:
+            response = "사진을 한 장 이상 첨부하고 같은 메시지에 !전송을 적어 주세요."
+        await message.reply(response, mention_author=False)
+
     async def send_attachments(
         self, interaction: discord.Interaction, job_id: int, attachments: list[discord.Attachment]
     ) -> None:
@@ -217,23 +242,25 @@ class PhotoMailer(discord.Client):
             await interaction.response.send_message("보낼 사진을 한 장 이상 선택해 주세요.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
+        response = await self.send_job(job_id, interaction.user.id, attachments)
+        await interaction.edit_original_response(content=response)
+
+    async def send_job(self, job_id: int, user_id: int, attachments: list[discord.Attachment]) -> str:
         log.info("Photo job %s submitted (%d attachments)", job_id, len(attachments))
         async with self.job_lock:
             try:
                 recipient = await asyncio.to_thread(
-                    self.jobs.recipient, self.settings.guild_id, interaction.user.id
+                    self.jobs.recipient, self.settings.guild_id, user_id
                 )
                 if recipient is None:
                     log.info("Cannot send job %s without a registered recipient", job_id)
-                    response = "사진을 보내려면 먼저 /이메일 등록 명령으로 받을 주소를 등록해 주세요."
-                else:
-                    response = await asyncio.to_thread(
-                        process_photos, job_id, attachments, self.settings, self.jobs, recipient=recipient
-                    )
+                    return "사진을 보내려면 먼저 /이메일 등록 명령으로 받을 주소를 등록해 주세요."
+                return await asyncio.to_thread(
+                    process_photos, job_id, attachments, self.settings, self.jobs, recipient=recipient
+                )
             except sqlite3.Error as error:
                 log.error("Could not record or read job %s (%s)", job_id, type(error).__name__)
-                response = "발송 상태를 확인하지 못했습니다. 다시 보내기 전에 수신함을 확인해 주세요."
-        await interaction.edit_original_response(content=response)
+                return "발송 상태를 확인하지 못했습니다. 다시 보내기 전에 수신함을 확인해 주세요."
 
 
 class PhotoUpload(discord.ui.Modal, title="사진 전송"):
