@@ -75,6 +75,7 @@ class Settings:
     max_download_bytes: int
     max_mail_bytes: int
     database_path: Path
+    max_resize_download_bytes: int = 100 * 1024 * 1024
 
 
 def load_settings() -> Settings:
@@ -110,4 +111,5 @@ def load_settings() -> Settings:
         max_download_bytes=positive_int("MAX_DOWNLOAD_BYTES", 15 * 1024 * 1024),
         max_mail_bytes=positive_int("MAX_MAIL_BYTES", 25 * 1024 * 1024),
         database_path=database_path,
+        max_resize_download_bytes=positive_int("MAX_RESIZE_DOWNLOAD_BYTES", 100 * 1024 * 1024),
     )

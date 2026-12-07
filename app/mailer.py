@@ -23,14 +23,21 @@ class DeliveryUncertain(Exception):
     pass
 
 
-def build_mail(archive_path: Path, settings: Settings, *, recipient: str) -> bytes:
+def build_mail(archive_path: Path, settings: Settings, *, recipient: str, resized: bool = False) -> bytes:
+    if archive_path.stat().st_size > settings.max_mail_bytes:
+        raise MailTooLarge
     message = EmailMessage(policy=SMTP)
     message["From"] = settings.mail_from
     message["To"] = recipient
     message["Subject"] = "Discord 사진"
     message["Date"] = formatdate(usegmt=True)
     message["Message-ID"] = make_msgid()
-    message.set_content("Discord에 올린 원본 사진을 ZIP으로 첨부했습니다.", cte="quoted-printable")
+    message.set_content(
+        "Discord에 올린 사진을 축소해 ZIP으로 첨부했습니다."
+        if resized
+        else "Discord에 올린 원본 사진을 ZIP으로 첨부했습니다.",
+        cte="quoted-printable",
+    )
     message.add_attachment(
         archive_path.read_bytes(), maintype="application", subtype="zip", filename=archive_path.name
     )

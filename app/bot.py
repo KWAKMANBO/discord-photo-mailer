@@ -8,7 +8,7 @@ from time import monotonic
 import discord
 from discord import app_commands
 
-from .archive import ArchiveError, create_archive
+from .archive import FILE_FORMATS, ArchiveError, create_archive
 from .config import ConfigError, Settings, load_settings, parse_address
 from .jobs import JobStore
 from .mailer import DeliveryUncertain, MailFailed, MailTooLarge, build_mail, send_mail
@@ -41,6 +41,7 @@ def process_photos(
     jobs: JobStore,
     *,
     recipient: str,
+    resize: bool = False,
 ) -> str:
     try:
         status = jobs.status(job_id)
@@ -50,8 +51,8 @@ def process_photos(
 
         log.info("Preparing photo ZIP for job %s", job_id)
         with TemporaryDirectory(prefix="discord-photo-mailer-") as temp:
-            archive = create_archive(attachments, Path(temp), settings)
-            payload = build_mail(archive, settings, recipient=recipient)
+            archive = create_archive(attachments, Path(temp), settings, resize=resize)
+            payload = build_mail(archive, settings, recipient=recipient, resized=resize)
 
         if not jobs.claim(job_id):
             status = jobs.status(job_id)
@@ -194,7 +195,7 @@ class PhotoMailer(discord.Client):
                     self.jobs.register_recipient, self.settings.guild_id, interaction.user.id, recipient
                 )
                 response = (
-                    "이메일 주소를 등록했습니다. /전송을 실행한 뒤 보낼 사진을 선택해 주세요."
+                    "이메일 주소를 등록했습니다. 사진을 채널에 올린 뒤 메일로 보내기를 눌러 주세요."
                     if registered
                     else "이미 이메일 주소가 등록되어 있습니다. 주소를 바꾸려면 /이메일 변경을 실행해 주세요."
                 )
@@ -216,7 +217,7 @@ class PhotoMailer(discord.Client):
             or message.channel.id != self.settings.channel_id
             or message.author.bot
             or message.webhook_id is not None
-            or message.content.strip() != "!전송"
+            or not message.attachments
         ):
             return
 
@@ -226,11 +227,19 @@ class PhotoMailer(discord.Client):
         if not (permissions.view_channel and permissions.use_application_commands):
             return
 
-        if message.attachments:
-            response = await self.send_job(message.id, message.author.id, message.attachments)
-        else:
-            response = "사진을 한 장 이상 첨부하고 같은 메시지에 !전송을 적어 주세요."
-        await message.reply(response, mention_author=False)
+        photos = [
+            attachment for attachment in message.attachments
+            if FILE_FORMATS.get(Path(attachment.filename).suffix.lower()) in self.settings.image_formats
+        ]
+        if not photos:
+            return
+
+        confirmation = PhotoConfirmation(self, message.id, message.author.id, photos)
+        confirmation.prompt = await message.reply(
+            f"방금 올린 사진 {len(photos)}장을 이메일로 보내시겠어요?",
+            mention_author=False,
+            view=confirmation,
+        )
 
     async def send_attachments(
         self, interaction: discord.Interaction, job_id: int, attachments: list[discord.Attachment]
@@ -245,7 +254,9 @@ class PhotoMailer(discord.Client):
         response = await self.send_job(job_id, interaction.user.id, attachments)
         await interaction.edit_original_response(content=response)
 
-    async def send_job(self, job_id: int, user_id: int, attachments: list[discord.Attachment]) -> str:
+    async def send_job(
+        self, job_id: int, user_id: int, attachments: list[discord.Attachment], *, resize: bool = False
+    ) -> str:
         log.info("Photo job %s submitted (%d attachments)", job_id, len(attachments))
         async with self.job_lock:
             try:
@@ -256,11 +267,57 @@ class PhotoMailer(discord.Client):
                     log.info("Cannot send job %s without a registered recipient", job_id)
                     return "사진을 보내려면 먼저 /이메일 등록 명령으로 받을 주소를 등록해 주세요."
                 return await asyncio.to_thread(
-                    process_photos, job_id, attachments, self.settings, self.jobs, recipient=recipient
+                    process_photos, job_id, attachments, self.settings, self.jobs, recipient=recipient, resize=resize
                 )
             except sqlite3.Error as error:
                 log.error("Could not record or read job %s (%s)", job_id, type(error).__name__)
                 return "발송 상태를 확인하지 못했습니다. 다시 보내기 전에 수신함을 확인해 주세요."
+
+
+class PhotoConfirmation(discord.ui.View):
+    def __init__(
+        self, bot: PhotoMailer, job_id: int, user_id: int, photos: list[discord.Attachment]
+    ) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.job_id = job_id
+        self.user_id = user_id
+        self.photos = photos
+        self.prompt: discord.Message | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id or not self.bot.is_allowed(interaction):
+            await interaction.response.send_message(
+                "사진을 올린 사람만 이 발송을 확인하거나 취소할 수 있습니다.", ephemeral=True
+            )
+            return False
+        if self.is_finished():
+            await interaction.response.send_message("이미 닫힌 발송 확인입니다.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="메일로 보내기", style=discord.ButtonStyle.primary)
+    async def confirm(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await self.close_prompt("메일 발송을 요청했습니다.")
+        response = await self.bot.send_job(self.job_id, self.user_id, self.photos, resize=True)
+        await interaction.edit_original_response(content=response)
+
+    @discord.ui.button(label="취소", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content="메일 발송을 취소했습니다.", view=None)
+
+    async def on_timeout(self) -> None:
+        await self.close_prompt("확인 시간이 지났습니다. 메일을 보내려면 사진을 다시 올려 주세요.")
+
+    async def close_prompt(self, content: str) -> None:
+        if self.prompt is not None:
+            try:
+                await self.prompt.edit(content=content, view=None)
+            except discord.HTTPException as error:
+                log.info("Could not update photo confirmation for job %s (HTTP %s)", self.job_id, error.status)
 
 
 class PhotoUpload(discord.ui.Modal, title="사진 전송"):

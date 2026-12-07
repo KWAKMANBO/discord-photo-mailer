@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 from zipfile import ZIP_STORED, ZipFile
 
 from .config import Settings
+from .images import ImageResizeError, resize_photo
 
 
 log = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ def archive_name(filename: str, used: set[str]) -> str:
     return candidate
 
 
-def create_archive(attachments, directory: Path, settings: Settings) -> Path:
+def create_archive(attachments, directory: Path, settings: Settings, *, resize: bool = False) -> Path:
     if len(attachments) > settings.max_attachments:
         raise ArchiveError(
             "사진이 너무 많습니다. 사진을 나눠 보내 주세요.",
@@ -96,7 +97,9 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
         files.append((attachment, name, expected_format))
 
     archive_path = directory / "photos.zip"
-    remaining = settings.max_download_bytes
+    download_limit = settings.max_resize_download_bytes if resize else settings.max_download_bytes
+    remaining = download_limit
+    resized_names: set[str] = set()
     with ZipFile(archive_path, "w", compression=ZIP_STORED) as archive:
         for index, (attachment, name, expected_format) in enumerate(files):
             local_path = directory / f"attachment-{index}"
@@ -106,7 +109,7 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
             attachment_number = index + 1
             size_limit_reason = (
                 f"download size limit exceeded (attachment {attachment_number}, "
-                f"total limit {settings.max_download_bytes / 1_000_000:.2f} MB)"
+                f"total limit {download_limit / 1_000_000:.2f} MB)"
             )
             with local_path.open("wb") as file:
                 # Disk writes raise ArchiveError so they stay distinct from network I/O failures.
@@ -172,8 +175,28 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
                     "chunked" if chunked else f"Content-Length {response_size / 1_000_000:.2f} MB",
                 )
             remaining -= downloaded
-            archive.write(local_path, name)
+            if resize:
+                resized_path = directory / "resized-image"
+                try:
+                    suffix = resize_photo(local_path, resized_path, expected_format)
+                except ImageResizeError as error:
+                    raise ArchiveError(
+                        f"{attachment_number}번째 사진을 축소할 수 없습니다. 사진을 다시 저장해 보내 주세요.",
+                        reason=f"attachment resize failed (attachment {attachment_number}, {error})",
+                    ) from error
+                resized_name = archive_name(str(Path(name).with_suffix(suffix)), resized_names)
+                archive.write(resized_path, resized_name)
+                resized_path.unlink()
+            else:
+                archive.write(local_path, name)
             local_path.unlink()
+    if resize:
+        log.info(
+            "Resized photos for ZIP (%d attachments, downloaded %.2f MB, ZIP %.2f MB)",
+            len(files),
+            (download_limit - remaining) / 1_000_000,
+            archive_path.stat().st_size / 1_000_000,
+        )
     return archive_path
 
 
