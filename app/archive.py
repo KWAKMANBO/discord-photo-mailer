@@ -106,7 +106,7 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
             attachment_number = index + 1
             size_limit_reason = (
                 f"download size limit exceeded (attachment {attachment_number}, "
-                f"total limit {settings.max_download_bytes} bytes)"
+                f"total limit {settings.max_download_bytes / 1_000_000:.2f} MB)"
             )
             with local_path.open("wb") as file:
                 # Disk writes raise ArchiveError so they stay distinct from network I/O failures.
@@ -165,11 +165,11 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
                 raise _incomplete_download(attachment_number, downloaded, response_size)
             if downloaded != attachment.size:
                 log.info(
-                    "Attachment %d size differs from Discord metadata (reported %d bytes, downloaded %d bytes, response %s)",
+                    "Attachment %d size differs from Discord metadata (reported %.2f MB, downloaded %.2f MB, response %s)",
                     attachment_number,
-                    attachment.size,
-                    downloaded,
-                    "chunked" if chunked else f"Content-Length {response_size}",
+                    attachment.size / 1_000_000,
+                    downloaded / 1_000_000,
+                    "chunked" if chunked else f"Content-Length {response_size / 1_000_000:.2f} MB",
                 )
             remaining -= downloaded
             archive.write(local_path, name)
@@ -180,7 +180,10 @@ def create_archive(attachments, directory: Path, settings: Settings) -> Path:
 def _incomplete_download(attachment_number: int, downloaded: int, expected_size: int) -> ArchiveError:
     return ArchiveError(
         INCOMPLETE_DOWNLOAD_REPLY,
-        reason=f"incomplete attachment download (attachment {attachment_number}, received {downloaded} of {expected_size} bytes)",
+        reason=(
+            f"incomplete attachment download (attachment {attachment_number}, "
+            f"received {downloaded / 1_000_000:.6f} MB of {expected_size / 1_000_000:.6f} MB)"
+        ),
     )
 
 

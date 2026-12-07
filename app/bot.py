@@ -58,7 +58,7 @@ def process_photos(
             log.info("Skipping job %s with existing status %s", job_id, status)
             return previous_result(status)
 
-        log.info("Starting SMTP send for job %s (%d mail bytes)", job_id, len(payload))
+        log.info("Starting SMTP send for job %s (mail size %.2f MB)", job_id, len(payload) / 1_000_000)
         started = monotonic()
         try:
             send_mail(payload, settings, recipient=recipient)
@@ -84,7 +84,7 @@ def process_photos(
         log.warning("Photo preparation failed for job %s: %s", job_id, error.reason)
         return str(error)
     except MailTooLarge:
-        log.info("Mail size limit exceeded for job %s (limit %d bytes)", job_id, settings.max_mail_bytes)
+        log.info("Mail size limit exceeded for job %s (limit %.2f MB)", job_id, settings.max_mail_bytes / 1_000_000)
         return "첨부 메일이 용량 한도를 넘었습니다. 사진을 나눠 보내 주세요."
     except OSError as error:
         log.warning("Attachment processing failed for job %s (%s)", job_id, type(error).__name__)
