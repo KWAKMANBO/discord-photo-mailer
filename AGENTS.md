@@ -10,7 +10,6 @@
 - `app/mailer.py`는 메일 생성, 크기 검사, SMTP 발송을 담당한다.
 - `app/jobs.py`는 SQLite에 전송별 발송 상태와 서버·사용자별 수신 주소를 저장한다.
 - `Dockerfile`과 `compose.yaml`은 OCI VM에서 봇을 컨테이너로 실행하고 SQLite를 named volume에 저장한다.
-- `deploy/autosendimage.service`는 호스트에서 직접 실행할 때 사용할 수 있는 `systemd` 유닛이다.
 - Discord 연동에는 `discord.py`를 사용한다. ZIP, 메일, SQLite 처리는 Python 표준 라이브러리를 우선 사용한다. 블로킹 I/O는 Discord 이벤트 루프 밖에서 실행한다.
 
 ## 구현 규칙
