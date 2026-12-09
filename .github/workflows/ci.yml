@@ -40,7 +40,23 @@ jobs:
         run: |
           : "${DOCKERHUB_USERNAME:?Set the DOCKERHUB_USERNAME repository variable}"
           : "${DOCKERHUB_TOKEN:?Set the DOCKERHUB_TOKEN repository secret}"
-          image="docker.io/${DOCKERHUB_USERNAME}/discord-photo-mailer:${GITHUB_SHA}"
-          printf '%s\n' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker_id=$(printf '%s' "$DOCKERHUB_USERNAME" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+          if [[ ! "$docker_id" =~ ^[a-z0-9]{4,30}$ ]]; then
+            echo '::error::Set DOCKERHUB_USERNAME to your Docker ID.'
+            exit 1
+          fi
+          if [[ "$DOCKERHUB_TOKEN" == *[[:space:]]* ]]; then
+            echo '::error::DOCKERHUB_TOKEN contains whitespace. Paste only the access token into the repository secret.'
+            exit 1
+          fi
+          image="docker.io/${docker_id}/discord-photo-mailer:${GITHUB_SHA}"
+          printf '%s\n' "$DOCKERHUB_TOKEN" | docker login --username "$docker_id" --password-stdin
           docker tag discord-photo-mailer:ci "$image"
           docker push "$image"
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    uses: ./.github/workflows/cd.yml
+    secrets:
+      OCI_API_KEY: ${{ secrets.OCI_API_KEY }}

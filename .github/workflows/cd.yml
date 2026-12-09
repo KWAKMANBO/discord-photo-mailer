@@ -1,0 +1,82 @@
+name: OCI deployment
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      OCI_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.OCI_INSTANCE_OCID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: discord-photo-mailer-oci
+      queue: max
+    steps:
+      - name: Install OCI CLI
+        run: pipx install oci-cli==3.97.1
+
+      - name: Sync GitHub and Vault configuration and deploy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OCI_CLI_AUTH: api_key
+          OCI_CLI_TENANCY: ${{ vars.OCI_TENANCY_OCID }}
+          OCI_CLI_USER: ${{ vars.OCI_USER_OCID }}
+          OCI_CLI_FINGERPRINT: ${{ vars.OCI_API_FINGERPRINT }}
+          OCI_CLI_REGION: ${{ vars.OCI_REGION }}
+          OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_API_KEY }}
+          OCI_COMPARTMENT_OCID: ${{ vars.OCI_COMPARTMENT_OCID }}
+          OCI_INSTANCE_OCID: ${{ vars.OCI_INSTANCE_OCID }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$GITHUB_SHA" != "$main_sha" ]]; then
+            echo '::notice::Skipping deployment because main has advanced.'
+            exit 0
+          fi
+
+          : "${OCI_COMPARTMENT_OCID:?Set OCI_COMPARTMENT_OCID}"
+          : "${OCI_CLI_TENANCY:?Set OCI_TENANCY_OCID}"
+          : "${OCI_CLI_USER:?Set OCI_USER_OCID}"
+          : "${OCI_CLI_FINGERPRINT:?Set OCI_API_FINGERPRINT}"
+          : "${OCI_CLI_REGION:?Set OCI_REGION}"
+          : "${OCI_CLI_KEY_CONTENT:?Set the OCI_API_KEY repository secret}"
+
+          expires_at=$(( $(date +%s) + 240 ))
+          script=$(printf '#!/bin/bash\nexec /usr/bin/sudo -n /usr/local/sbin/deploy-discord-photo-mailer %s %s --sync-config\n' \
+            "$GITHUB_SHA" "$expires_at")
+          content=$(jq -cn --arg script "$script" '{source:{sourceType:"TEXT",text:$script},output:{outputType:"TEXT"}}')
+          target=$(jq -cn --arg instance "$OCI_INSTANCE_OCID" '{instanceId:$instance}')
+          command_id=$(oci instance-agent command create \
+            --compartment-id "$OCI_COMPARTMENT_OCID" --target "$target" --content "$content" \
+            --display-name "discord-photo-mailer ${GITHUB_SHA:0:12}" --timeout-in-seconds 300 \
+            --query data.id --raw-output)
+          printf 'OCI Run Command ID: %s\n' "$command_id"
+
+          for (( attempt = 0; attempt < 60; attempt++ )); do
+            execution=$(oci instance-agent command-execution get \
+              --command-id "$command_id" --instance-id "$OCI_INSTANCE_OCID" --query data)
+            state=$(jq -r '."lifecycle-state"' <<< "$execution")
+            case "$state" in
+              SUCCEEDED)
+                jq -e '.content."exit-code" == 0' <<< "$execution" >/dev/null
+                echo 'OCI deployment completed.'
+                exit 0
+                ;;
+              ACCEPTED|IN_PROGRESS)
+                sleep 10
+                ;;
+              *)
+                printf '::error::OCI deployment ended with state %s. See Run Command on the instance.\n' "$state"
+                exit 1
+                ;;
+            esac
+          done
+          echo '::error::Timed out waiting for the OCI deployment. See Run Command on the instance.'
+          exit 1

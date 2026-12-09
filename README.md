@@ -70,3 +70,51 @@ sudo docker compose -f compose.yaml -f compose.deploy.yaml logs --tail=50 bot
 ```
 
 이전에 이 VM에서 Compose로 실행했다면 같은 디렉터리와 Compose 프로젝트 이름을 사용해야 기존 `bot-state` 볼륨을 다시 연결합니다. 이전 버전으로 돌아가려면 `BOT_IMAGE`에 이전 커밋 SHA 태그를 지정하고 같은 명령을 실행합니다.
+
+### OCI Run Command로 자동 배포하기
+
+CD는 이미지가 발행되면 OCI API로 **Run Command**를 보내고 VM의 실행 결과를 기다립니다. VM은 배포 커밋의 Compose 파일을 GitHub에서 받고, 인스턴스의 IAM 권한으로 Vault에서 `.env`의 현재 버전을 읽습니다. Compose 검증과 이미지 다운로드에 성공하면 기존 프로젝트 경로에서 봇을 갱신합니다. [OCI Run Command 안내](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/runningcommands.htm)
+
+**OCI에서 할 설정**
+
+1. VM의 **Oracle Cloud Agent**에서 **Compute Instance Run Command** 플러그인이 실행 중인지 확인합니다.
+2. 배포 전용 IAM 사용자와 그룹을 만들고, 그 사용자의 **API signing key**를 발급합니다. 그룹에는 배포 대상 컴파트먼트의 `use instance-agent-commands`만 부여합니다. 봇 VM만 포함하는 동적 그룹에는 같은 컴파트먼트의 `use instance-agent-command-execution-family`를 `where request.instance.id=target.instance.id` 조건으로 부여합니다. Run Command는 컴파트먼트의 VM에 명령을 전달할 수 있으므로 배포 전용 컴파트먼트를 권장합니다. [OCI Run Command 정책](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/instances.htm#run-command) · [OCI 권한 목록](https://docs.oracle.com/en-us/iaas/Content/Identity/Reference/corepolicyreference.htm)
+3. VM과 같은 리전에서 **Identity & Security → Vault**로 들어가 `photo-mailer` 컴파트먼트에 기본 Vault와 **AES** 암호화 키를 만듭니다. 기존 Vault와 AES 키가 있으면 재사용합니다. [Vault 생성](https://docs.oracle.com/en-us/iaas/Content/KeyManagement/Tasks/managingvaults_topic-To_create_a_new_vault.htm)
+4. **Identity & Security → Secret Management → Create secret**에서 `discord-photo-mailer-env`를 만듭니다. 위 Vault와 AES 키를 고르고 **Manual secret generation → Plain text**로 실제 `.env` 전체를 저장합니다. Secret 상세 화면에서 `ocid1.vaultsecret...`으로 시작하는 **Secret OCID**를 복사합니다. [Secret 생성](https://docs.oracle.com/en-us/iaas/Content/secret-management/Tasks/create-secret.htm)
+5. **Identity & Security → Policies**에서 기존 Run Command 정책에 아래 문장을 추가합니다. `DiscordPhotoMailerVM`은 기존 AMD VM 동적 그룹 이름이고 `photo-mailer`는 시크릿이 속한 컴파트먼트 이름입니다. 플레이스홀더는 실제 Secret OCID로 바꿉니다. GitHub 저장소가 비공개라면 그 저장소에 **Contents: Read-only** 권한을 가진 GitHub Fine-grained PAT를 별도 Vault Secret에 저장하고, 그 OCID에도 같은 방식으로 읽기 권한을 한 줄 추가합니다. [Vault 읽기 권한](https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/keypolicyreference.htm) · [GitHub Contents API 권한](https://docs.github.com/en/rest/repos/contents#get-repository-content)
+
+```text
+Allow dynamic-group DiscordPhotoMailerVM to read secret-bundles in compartment photo-mailer where target.secret.id = 'ENV_SECRET_OCID'
+```
+
+**VM에서 한 번 할 설정**
+
+기존 프로젝트 디렉터리에서 아래 명령을 실행합니다. Docker Hub 이미지가 비공개라면 위와 같이 VM의 root Docker 클라이언트에 읽기 권한으로 로그인합니다. 기존 `deploy.conf`가 두 줄이면 아래 방식으로 늘립니다. 첫 줄에는 현재 프로젝트의 절대 경로가 들어갑니다. GitHub 저장소가 비공개일 때는 다섯 번째 줄에 **GitHub 읽기 토큰의 Vault Secret OCID**를 추가합니다.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl jq python3-venv
+sudo python3 -m venv /opt/discord-photo-mailer-oci-cli
+sudo /opt/discord-photo-mailer-oci-cli/bin/pip install 'oci-cli==3.97.1'
+sudo install -o root -g root -m 0755 deploy/deploy-discord-photo-mailer.sh /usr/local/sbin/deploy-discord-photo-mailer
+sudo install -d -o root -g root -m 0755 /etc/discord-photo-mailer
+printf '%s\n' "$(pwd -P)" 'your-docker-id' 'KWAKMANBO/discord-photo-mailer' 'ENV_SECRET_OCID' \
+  | sudo tee /etc/discord-photo-mailer/deploy.conf >/dev/null
+sudo chmod 0600 /etc/discord-photo-mailer/deploy.conf
+sudo visudo -f /etc/sudoers.d/discord-photo-mailer-deploy
+```
+
+명령에서 `your-docker-id`와 `ENV_SECRET_OCID`를 실제 값으로 바꿉니다. `visudo`에는 아래 한 줄을 넣습니다. 이미 등록했다면 그대로 사용합니다.
+
+```sudoers
+ocarun ALL=(root) NOPASSWD: /usr/local/sbin/deploy-discord-photo-mailer
+```
+
+**GitHub Actions 설정**
+
+- **Repository variables**에 `OCI_REGION`, `OCI_TENANCY_OCID`, `OCI_USER_OCID`, `OCI_API_FINGERPRINT`, `OCI_COMPARTMENT_OCID`, `OCI_INSTANCE_OCID`를 등록합니다. `OCI_INSTANCE_OCID`는 VM과 권한 설정을 마친 뒤 마지막에 등록하면 됩니다.
+- **Repository secret** `OCI_API_KEY`에 배포 사용자의 암호 없는 API 서명용 PEM 개인키 전체를 등록합니다. VM은 Vault에 접근할 때 별도 API 키 없이 **Instance Principal**로 인증합니다. [OCI CLI 인증 변수](https://docs.oracle.com/en-us/iaas/Content/API/SDKDocs/clienvironmentvariables.htm) · [Instance Principal](https://docs.oracle.com/en-us/iaas/Content/Identity/Tasks/callingservicesfrominstances.htm)
+
+다음 `main` 푸시부터 CD가 실행됩니다. `.env`만 바꿀 때는 OCI 콘솔에서 Secret의 새 버전을 **Current**로 지정하고, GitHub **Actions → OCI deployment → Run workflow**에서 `main`을 실행합니다. 이때 `main` 커밋의 이미지가 Docker Hub에 이미 발행되어 있어야 합니다. Actions에 표시된 명령 ID로 **Compute → Instances → Run command**에서 VM 실행 결과를 확인할 수 있습니다.
+
+GitHub나 Vault에서 파일을 받지 못하거나, Compose 검증 또는 이미지 다운로드에 실패하면 기존 파일과 컨테이너를 유지합니다. 정상적으로 적용된 `.env`는 VM에서 root 소유, 권한 `600`으로 저장됩니다. 기존 `bot-state` 볼륨을 사용하려면 같은 프로젝트 폴더와 Compose 프로젝트 이름을 유지합니다.
