@@ -53,6 +53,9 @@ jobs:
             "$GITHUB_SHA" "$expires_at")
           content=$(jq -cn --arg script "$script" '{source:{sourceType:"TEXT",text:$script},output:{outputType:"TEXT"}}')
           target=$(jq -cn --arg instance "$OCI_INSTANCE_OCID" '{instanceId:$instance}')
+          request_target=$(jq -c --arg compartment "$OCI_COMPARTMENT_OCID" \
+            '{compartmentId: $compartment, target: .}' <<< "$target")
+          printf 'OCI Run Command request target: %s\n' "$request_target"
           command_id=$(oci instance-agent command create \
             --compartment-id "$OCI_COMPARTMENT_OCID" --target "$target" --content "$content" \
             --display-name "discord-photo-mailer ${GITHUB_SHA:0:12}" --timeout-in-seconds 300 \
