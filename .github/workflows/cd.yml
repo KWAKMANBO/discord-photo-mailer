@@ -63,16 +63,19 @@ jobs:
           printf 'OCI Run Command ID: %s\n' "$command_id"
 
           for (( attempt = 0; attempt < 60; attempt++ )); do
-            execution=$(oci instance-agent command-execution get \
-              --command-id "$command_id" --instance-id "$OCI_INSTANCE_OCID" --query data)
-            state=$(jq -r '."lifecycle-state"' <<< "$execution")
+            executions=$(oci instance-agent command-execution list \
+              --compartment-id "$OCI_COMPARTMENT_OCID" --instance-id "$OCI_INSTANCE_OCID" \
+              --all --query data)
+            execution=$(jq -c --arg id "$command_id" \
+              'first(.[]? | select(."instance-agent-command-id" == $id)) // {}' <<< "$executions")
+            state=$(jq -r '."lifecycle-state" // empty' <<< "$execution")
             case "$state" in
               SUCCEEDED)
                 jq -e '.content."exit-code" == 0' <<< "$execution" >/dev/null
                 echo 'OCI deployment completed.'
                 exit 0
                 ;;
-              ACCEPTED|IN_PROGRESS)
+              ''|ACCEPTED|IN_PROGRESS)
                 sleep 10
                 ;;
               *)
