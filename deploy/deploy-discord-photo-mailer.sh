@@ -72,6 +72,7 @@ require_current_main() {
     fi
 }
 
+mkdir -p -- "$project_dir"
 cd -- "$project_dir"
 require_current_main "$1"
 
